@@ -1,0 +1,8 @@
+
+# Orca worktree 缓存与构建目录
+.upstream/
+upstream
+work/
+dist/
+node_modules/
+.env
