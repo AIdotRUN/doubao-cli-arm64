@@ -47,6 +47,18 @@ JS_TIMEOUT_PATCHES = [
         [
             ("t.getDeviceInfo(),2e3)", "t.getDeviceInfo(),15e3)"),
             ("waitReady:()=>n(v,r.signal,32e3)", "waitReady:()=>n(v,r.signal,96e3)"),
+            (
+                'if(u&&Date.now()-f>=1e4)return void w(Error("dispatch_owner_timeout"))',
+                'if(u&&Date.now()-f>=12e4)return void w(Error("dispatch_owner_timeout"))',
+            ),
+            (
+                "ownerId:c,sequence:l++})),new AbortController().signal,1e3)",
+                "ownerId:c,sequence:l++})),new AbortController().signal,15e3)",
+            ),
+            (
+                'url:"/alice/dispatch/setting/user",method:e,params:this.options.commonParams(),data:t,signal:s.signal}),this.options.signal,5e3)',
+                'url:"/alice/dispatch/setting/user",method:e,params:this.options.commonParams(),data:t,signal:s.signal}),this.options.signal,3e4)',
+            ),
         ],
     ),
     (
@@ -59,7 +71,11 @@ JS_TIMEOUT_PATCHES = [
         "resources/js_app/entry-moa/main.js",
         [
             ("function a(e,t,r=3e4)", "function a(e,t,r=9e4)"),
-            ('setTimeout(()=>void p("expired"),1e4)', 'setTimeout(()=>void p("expired"),3e4)'),
+            ('setTimeout(()=>void p("expired"),1e4)', 'setTimeout(()=>void p("expired"),12e4)'),
+            (
+                "i.broadcast(l,t,r)),new AbortController().signal,1e3)",
+                "i.broadcast(l,t,r)),new AbortController().signal,15e3)",
+            ),
         ],
     ),
 ]

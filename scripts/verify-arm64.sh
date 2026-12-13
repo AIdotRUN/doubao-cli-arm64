@@ -502,7 +502,7 @@ def terminal(interactive, interrupt=False):
             for sig in (signal.SIGINT, signal.SIGTERM):
                 sent.append(sig.name)
                 p.send_signal(sig)
-                observe(4)
+                observe(8)
                 if p.poll() is not None:
                     break
         try:

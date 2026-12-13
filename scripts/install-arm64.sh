@@ -151,6 +151,7 @@ stop_existing_service_if_running() {
         WAS_SERVICE_RUNNING=1
         echo "[install-arm64] Detected running background service via ${existing_bin}; stopping before upgrade..."
         TMPDIR=/tmp "${existing_bin}" --service-stop || true
+        TMPDIR=/tmp "${existing_bin}" exit --yes >/dev/null 2>&1 || true
     fi
 }
 
@@ -223,10 +224,14 @@ case "\$1" in
     exec "\$DAEMON" --service-start
     ;;
   stop)
-    exec "\$DAEMON" --service-stop
+    rc=0
+    "\$DAEMON" --service-stop || rc=\$?
+    "\$DAEMON" exit --yes >/dev/null 2>&1 || true
+    exit "\$rc"
     ;;
   restart)
     "\$DAEMON" --service-stop || true
+    "\$DAEMON" exit --yes >/dev/null 2>&1 || true
     sleep 1
     exec "\$DAEMON" --service-start
     ;;
