@@ -1,0 +1,251 @@
+--- a/linux-user/signal.c
++++ b/linux-user/signal.c
+@@ -973,6 +973,13 @@
+     bool maperr;
+ 
+     /* If this was a write to a TB protected page, restart. */
++    if (is_write && is_valid && info->si_code == SEGV_MAPERR) {
++        const int want = PAGE_VALID | PAGE_WRITE_ORG | PAGE_EXEC | PAGE_ANON;
++        int flags = page_get_flags(guest_addr);
++        if ((flags & (want | PAGE_WRITE)) == want) {
++            info->si_code = SEGV_ACCERR;
++        }
++    }
+     if (is_write
+         && is_valid
+         && info->si_code == SEGV_ACCERR
+--- a/linux-user/syscall.c
++++ b/linux-user/syscall.c
+@@ -8912,9 +8912,102 @@
+     if (is_proc_myself(p, "exe")) {
+         exe = real_exec_path;
+     }
+-    ret = is_execveat
+-        ? safe_execveat(dirfd, exe, argp, envp, flags)
+-        : safe_execve(exe, argp, envp);
++    if (!is_execveat && argc && exe && access(exe, X_OK) == 0) {
++        int efd = open(exe, O_RDONLY | O_CLOEXEC);
++        if (efd >= 0) {
++            unsigned char ehdr[20];
++            ssize_t en = read(efd, ehdr, sizeof(ehdr));
++            close(efd);
++            if (en == (ssize_t)sizeof(ehdr) &&
++                ehdr[0] == 0x7f && ehdr[1] == 'E' &&
++                ehdr[2] == 'L' && ehdr[3] == 'F' &&
++                ehdr[4] == 2 && ehdr[5] == 1 &&
++                ((unsigned int)ehdr[18] | ((unsigned int)ehdr[19] << 8)) == 62u) {
++                char **self = g_new0(char *, (size_t)argc + 4);
++                self[0] = (char *)"qemu-x86_64";
++                self[1] = (char *)"-0";
++                self[2] = argp[0];
++                self[3] = (char *)exe;
++                for (int i = 1; i < argc; i++) {
++                    self[3 + i] = argp[i];
++                }
++                ret = get_errno(safe_execve("/proc/self/exe", self, envp));
++                g_free(self);
++                unlock_user(p, pathname, 0);
++                goto execve_end;
++            }
++        }
++    }
++    {
++        char **exec_envp = envp;
++        char **clean_envp = NULL;
++        GPtrArray *allocs = NULL;
++        int envc = 0;
++        bool need_scrub = false;
++
++        while (envp[envc]) {
++            if (strncmp(envp[envc], "LD_PRELOAD=", 11) == 0 &&
++                (strstr(envp[envc] + 11, "sbox.so") != NULL ||
++                 strstr(envp[envc] + 11, "x86_64-capsule") != NULL)) {
++                need_scrub = true;
++            }
++            envc++;
++        }
++        if (need_scrub) {
++            clean_envp = g_new0(char *, (size_t)envc + 1);
++            allocs = g_ptr_array_new_with_free_func(g_free);
++            int dst = 0;
++            for (int i = 0; i < envc; i++) {
++                if (strncmp(envp[i], "LD_PRELOAD=", 11) == 0 &&
++                    (strstr(envp[i] + 11, "sbox.so") != NULL ||
++                     strstr(envp[i] + 11, "x86_64-capsule") != NULL)) {
++                    const char *s = envp[i] + 11;
++                    GString *gs = g_string_new("LD_PRELOAD=");
++                    bool first = true;
++                    while (*s) {
++                        while (*s == ':' || *s == ' ' || *s == '\t') {
++                            s++;
++                        }
++                        const char *start = s;
++                        while (*s && *s != ':' && *s != ' ' && *s != '\t') {
++                            s++;
++                        }
++                        size_t tlen = (size_t)(s - start);
++                        if (tlen > 0) {
++                            char *tok = g_strndup(start, tlen);
++                            if (strstr(tok, "sbox.so") == NULL &&
++                                strstr(tok, "x86_64-capsule") == NULL) {
++                                if (!first) {
++                                    g_string_append_c(gs, ':');
++                                }
++                                g_string_append(gs, tok);
++                                first = false;
++                            }
++                            g_free(tok);
++                        }
++                    }
++                    if (!first) {
++                        char *cleaned = g_string_free(gs, FALSE);
++                        g_ptr_array_add(allocs, cleaned);
++                        clean_envp[dst++] = cleaned;
++                    } else {
++                        g_string_free(gs, TRUE);
++                    }
++                } else {
++                    clean_envp[dst++] = envp[i];
++                }
++            }
++            clean_envp[dst] = NULL;
++            exec_envp = clean_envp;
++        }
++        ret = is_execveat
++            ? safe_execveat(dirfd, exe, argp, exec_envp, flags)
++            : safe_execve(exe, argp, exec_envp);
++        if (allocs) {
++            g_ptr_array_free(allocs, TRUE);
++        }
++        g_free(clean_envp);
++    }
+     ret = get_errno(ret);
+ 
+     unlock_user(p, pathname, 0);
+--- a/linux-user/ioctls.h
++++ b/linux-user/ioctls.h
+@@ -45,6 +45,9 @@
+      IOCTL(TIOCGETD, IOC_R, MK_PTR(TYPE_INT))
+      IOCTL(TIOCSETD, IOC_W, MK_PTR(TYPE_INT))
+      IOCTL(TIOCGPTN, IOC_R, MK_PTR(TYPE_INT))
++#if defined(TARGET_TIOCGDEV) && defined(TIOCGDEV)
++     IOCTL(TIOCGDEV, IOC_R, MK_PTR(TYPE_INT))
++#endif
+      IOCTL(TIOCSPTLCK, IOC_W, MK_PTR(TYPE_INT))
+ #ifdef TIOCGPTPEER
+      IOCTL_SPECIAL(TIOCGPTPEER, 0, do_ioctl_tiocgptpeer, TYPE_INT)
+--- a/linux-user/elfload.c
++++ b/linux-user/elfload.c
+@@ -3855,6 +3855,10 @@
+     return ehdr.e_flags;
+ }
+ 
++#if defined(CONFIG_USER_ONLY) && defined(TARGET_X86_64)
++extern uint64_t dcli_base;
++#endif
++
+ int load_elf_binary(struct linux_binprm *bprm, struct image_info *info)
+ {
+     /*
+@@ -3874,6 +3878,20 @@
+ #endif
+ 
+     load_elf_image(bprm->filename, &bprm->src, info, &ehdr, &elf_interpreter);
++#if defined(CONFIG_USER_ONLY) && defined(TARGET_X86_64)
++    if (bprm->argc == 2 && !strcmp(bprm->argv[1], "--type=service") &&
++        ehdr.e_entry == 0x20ab000 &&
++        info->start_code == info->load_bias + 0x20ab000 &&
++        info->end_code == info->start_code + 0x2f1b810 &&
++        g_str_has_suffix(bprm->filename, "/x86_64-capsule/guest/doubao") &&
++        access_ok_untagged(VERIFY_READ, info->start_code, 0x2f1b810)) {
++        g_autofree char *digest = g_compute_checksum_for_data(G_CHECKSUM_SHA256,
++                                        g2h_untagged(info->start_code), 0x2f1b810);
++        if (!strcmp(digest, "ca937ddaf90ba8f40cfd4386726be2cee86e06d43dfd5695155b43f6d611b66c")) {
++            dcli_base = info->load_bias;
++        }
++    }
++#endif
+ 
+     /* Do this so that we can load the interpreter, if need be.  We will
+        change some of these later */
+--- a/target/i386/helper.h
++++ b/target/i386/helper.h
+@@ -210,3 +210,7 @@
+ #include "tcg/ops_sse_header.h.inc"
+ 
+ DEF_HELPER_1(rdrand, tl, env)
++
++#if defined(CONFIG_USER_ONLY) && defined(TARGET_X86_64)
++DEF_HELPER_2(dcli_gate, i32, i32, i64)
++#endif
+--- a/target/i386/tcg/translate.c
++++ b/target/i386/tcg/translate.c
+@@ -3783,12 +3783,68 @@
+     tcg_gen_insn_start(pc_arg, dc->cc_op);
+ }
+ 
++#if defined(CONFIG_USER_ONLY) && defined(TARGET_X86_64)
++/* Only set by the linux-user loader for the audited Doubao service image. */
++uint64_t dcli_base;
++enum {
++    DCLI_TICKET = 0x37e23e6,
++    DCLI_IDLE = 0x2111a22,
++    DCLI_HELLO = 0x2111552,
++    DCLI_GRACE_US = 5000000,
++};
++
++/* Process-local. UINT64_MAX is a terminal idle-close decision. */
++static uint64_t dcli_until;
++
++uint32_t HELPER(dcli_gate)(uint32_t site, uint64_t now)
++{
++    for (;;) {
++        uint64_t old = qatomic_read(&dcli_until);
++        uint64_t next;
++
++        if (old == UINT64_MAX) {
++            return site == DCLI_TICKET;
++        }
++        if (site == DCLI_TICKET) {
++            if (now > INT64_MAX - DCLI_GRACE_US) {
++                return 0;
++            }
++            next = MAX(old, now + DCLI_GRACE_US);
++        } else if (site == DCLI_HELLO || now < old) {
++            return now < old;
++        } else {
++            next = UINT64_MAX;
++        }
++        if (qatomic_cmpxchg(&dcli_until, old, next) == old) {
++            return 0;
++        }
++    }
++}
++#endif
++
+ static void i386_tr_translate_insn(DisasContextBase *dcbase, CPUState *cpu)
+ {
+     DisasContext *dc = container_of(dcbase, DisasContext, base);
+     bool orig_cc_op_dirty = dc->cc_op_dirty;
+     CCOp orig_cc_op = dc->cc_op;
+     target_ulong orig_pc_save = dc->pc_save;
++#if defined(CONFIG_USER_ONLY) && defined(TARGET_X86_64)
++    if (unlikely(dcli_base && CODE64(dc))) {
++        uint64_t site = dc->base.pc_next - dcli_base;
++        uint64_t alt = site == DCLI_TICKET ? 0x37e244e :
++                       site == DCLI_IDLE ? 0x21119c0 :
++                       site == DCLI_HELLO ? 0x211155b : 0;
++        if (alt) {
++            TCGLabel *normal = gen_new_label();
++            TCGv_i32 take = tcg_temp_new_i32();
++            gen_helper_dcli_gate(take, tcg_constant_i32(site), cpu_regs[R_EAX]);
++            tcg_gen_brcondi_i32(TCG_COND_EQ, take, 0, normal);
++            tcg_gen_movi_tl(cpu_eip, dcli_base + alt);
++            tcg_gen_exit_tb(NULL, 0);
++            gen_set_label(normal);
++        }
++    }
++#endif
+ 
+ #ifdef TARGET_VSYSCALL_PAGE
+     /*
