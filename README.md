@@ -70,6 +70,28 @@ doubao -p "你好"           # 单次非交互式对话或管道任务
 doubao model list         # 查看当前账号可用模型与推理强度
 ```
 
+### 3. 豆包「工作电脑」常驻在线与开机自启（Remote Dispatch）
+
+上游 `postinstall` 仅负责下载与安装二进制，不会自动拉起后台守护进程；维持豆包 App/Web 端「工作电脑列表」中「在 `<主机名>` 运行」在线蓝点的是后台远程控制服务 `doubao --service-start`（注意：执行 `doubao logout` 退出或换绑账号会停止该服务，重新 `doubao login` 后需再次执行 `doubao --service-start`）。
+
+#### 日常服务管理命令
+
+```bash
+doubao --service-start    # 启动后台常驻服务（保持工作电脑在线）
+doubao --service-status   # 查看后台服务运行状态
+doubao --service-stop     # 停止后台常驻服务
+```
+
+#### 一键开启常驻与开机自启
+
+```bash
+bash ./dist/install-arm64.sh --add-to-path --service-start --enable-autostart
+```
+
+- `--service-start`：安装完成后自动以干净的 `TMPDIR=/tmp` 启动 `doubao --service-start`。
+- `--enable-autostart`：自动配置开机自启（支持 systemd 用户态 `~/.config/systemd/user/doubao-cli.service`，或在无 systemd 的 root 服务器/容器环境中安装 SysVinit `/etc/init.d/doubao-cli`）；若本机已登录则立即拉起服务。
+- 升级重装自动保活：覆盖升级已有安装时，若检测到原后台服务处于运行状态，安装脚本会自动先优雅停止再在新版本安装后自动重启。
+
 ---
 
 ## 红队自动化验收流水线

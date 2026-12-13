@@ -7,18 +7,25 @@ BIN_DIR="${DOUBAO_BIN_DIR:-${HOME}/.local/bin}"
 ADD_TO_PATH=0
 USE_NPM=0
 NPM_PREFIX=""
+SERVICE_START=0
+ENABLE_AUTOSTART=0
+WAS_SERVICE_RUNNING=0
 
 usage() {
     cat <<'EOF'
 Usage: install-arm64.sh [OPTIONS]
 
 Options:
-  --prefix <dir>     Install root directory (default: $HOME/.local/opt/doubao-cli-arm64,
-                     or npm global prefix when combined with --npm)
-  --bin-dir <dir>    Directory for the 'doubao' symlink (default: $HOME/.local/bin)
-  --add-to-path      Idempotently add bin-dir to shell profile (~/.bashrc / ~/.zshrc / ~/.profile)
-  --npm              Install offline via 'npm install -g --offline' using the local .tgz
-  -h, --help         Show this help message
+  --prefix <dir>       Install root directory (default: $HOME/.local/opt/doubao-cli-arm64,
+                       or npm global prefix when combined with --npm)
+  --bin-dir <dir>      Directory for the 'doubao' symlink (default: $HOME/.local/bin)
+  --add-to-path        Idempotently add bin-dir to shell profile (~/.bashrc / ~/.zshrc / ~/.profile)
+  --npm                Install offline via 'npm install -g --offline' using the local .tgz
+  --service-start      Start background service ('doubao --service-start') after installation
+                       so this host stays online in Doubao's Remote Control / Dispatch list
+  --enable-autostart   Configure boot autostart (systemd user unit or root SysVinit /etc/init.d)
+                       and start the service if already logged in
+  -h, --help           Show this help message
 EOF
 }
 
@@ -41,6 +48,14 @@ while [ "$#" -gt 0 ]; do
             ;;
         --npm)
             USE_NPM=1
+            shift
+            ;;
+        --service-start)
+            SERVICE_START=1
+            shift
+            ;;
+        --enable-autostart)
+            ENABLE_AUTOSTART=1
             shift
             ;;
         -h|--help)
@@ -113,6 +128,151 @@ add_bin_to_profile() {
     fi
 }
 
+is_service_running() {
+    local bin="$1"
+    [ -x "${bin}" ] || return 1
+    local status_out=""
+    if ! status_out="$(TMPDIR=/tmp "${bin}" --service-status 2>&1)"; then
+        return 1
+    fi
+    if printf '%s\n' "${status_out}" | grep -Fq '已开启'; then
+        return 0
+    fi
+    if printf '%s\n' "${status_out}" | grep -Eiq '(^|[^a-z])running([^a-z]|$)' && \
+       ! printf '%s\n' "${status_out}" | grep -Eiq 'not running'; then
+        return 0
+    fi
+    return 1
+}
+
+stop_existing_service_if_running() {
+    local existing_bin="$1"
+    if is_service_running "${existing_bin}"; then
+        WAS_SERVICE_RUNNING=1
+        echo "[install-arm64] Detected running background service via ${existing_bin}; stopping before upgrade..."
+        TMPDIR=/tmp "${existing_bin}" --service-stop || true
+    fi
+}
+
+start_background_service() {
+    local bin="$1"
+    echo "[install-arm64] Starting background service: TMPDIR=/tmp ${bin} --service-start"
+    if TMPDIR=/tmp "${bin}" --service-start; then
+        echo "[install-arm64] Background service started."
+    else
+        echo "[install-arm64] WARNING: '${bin} --service-start' exited non-zero (if not logged in yet, run 'doubao login' first, then 'doubao --service-start')." >&2
+    fi
+}
+
+configure_autostart() {
+    local bin="$1"
+    local bin_dir
+    bin_dir="$(dirname "${bin}")"
+
+    if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
+        local unit_dir="${HOME}/.config/systemd/user"
+        local unit_file="${unit_dir}/doubao-cli.service"
+        mkdir -p "${unit_dir}"
+        cat > "${unit_file}" <<EOF
+[Unit]
+Description=Doubao CLI Background Service (Remote Control / Dispatch)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=forking
+Environment=TMPDIR=/tmp
+ExecStart=${bin} --service-start
+ExecStop=${bin} --service-stop
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+EOF
+        systemctl --user daemon-reload
+        systemctl --user enable doubao-cli.service
+        echo "[install-arm64] Configured and enabled systemd user service: ${unit_file}"
+    elif [ "$(id -u)" -eq 0 ] && [ -d /etc/init.d ]; then
+        local init_script="/etc/init.d/doubao-cli"
+        cat > "${init_script}" <<EOF
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          doubao-cli
+# Required-Start:    \$network \$local_fs \$remote_fs
+# Required-Stop:     \$network \$local_fs \$remote_fs
+# Default-Start:     2 3 4 5
+# Default-Stop:      0 1 6
+# Short-Description: Doubao CLI Background Service (Remote Control / Dispatch)
+### END INIT INFO
+
+PATH=${bin_dir}:/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+HOME=${HOME}
+export HOME
+TMPDIR=/tmp
+export TMPDIR
+if [ -r /etc/profile.d/proxy.sh ]; then
+  . /etc/profile.d/proxy.sh
+fi
+
+DAEMON="${bin}"
+
+case "\$1" in
+  start)
+    exec "\$DAEMON" --service-start
+    ;;
+  stop)
+    exec "\$DAEMON" --service-stop
+    ;;
+  restart)
+    "\$DAEMON" --service-stop || true
+    sleep 1
+    exec "\$DAEMON" --service-start
+    ;;
+  status)
+    exec "\$DAEMON" --service-status
+    ;;
+  *)
+    echo "Usage: \$0 {start|stop|restart|status}"
+    exit 1
+    ;;
+esac
+EOF
+        chmod 0755 "${init_script}"
+        if command -v update-rc.d >/dev/null 2>&1; then
+            update-rc.d doubao-cli defaults >/dev/null 2>&1 || true
+        else
+            local rl
+            for rl in 2 3 4 5; do
+                if [ -d "/etc/rc${rl}.d" ]; then
+                    ln -sfn ../init.d/doubao-cli "/etc/rc${rl}.d/S02doubao-cli"
+                fi
+            done
+        fi
+        echo "[install-arm64] Configured SysVinit autostart script: ${init_script}"
+    else
+        echo "[install-arm64] WARNING: Neither active 'systemctl --user' nor root '/etc/init.d' is available; skipping boot autostart setup." >&2
+        echo "[install-arm64] You can manually run '${bin} --service-start' at login or boot." >&2
+    fi
+}
+
+finalize_service_setup() {
+    local bin="$1"
+    if [ "${ENABLE_AUTOSTART}" -eq 1 ]; then
+        configure_autostart "${bin}"
+    fi
+    if [ "${SERVICE_START}" -eq 1 ] || [ "${WAS_SERVICE_RUNNING}" -eq 1 ]; then
+        start_background_service "${bin}"
+    elif [ "${ENABLE_AUTOSTART}" -eq 1 ]; then
+        if TMPDIR=/tmp "${bin}" auth status >/dev/null 2>&1; then
+            start_background_service "${bin}"
+        else
+            echo "[install-arm64] NOTE: Not logged in yet; skipping immediate --service-start. Run 'doubao login' and then 'doubao --service-start' to bring this host online."
+        fi
+    fi
+}
+
 if [ "${USE_NPM}" -eq 1 ]; then
     TGZ_FILE="$(find "${SCRIPT_DIR}" -maxdepth 1 -type f -name 'doubao-cli-*-linux-arm64.tgz' | sort | tail -n 1 || true)"
     if [ -z "${TGZ_FILE}" ]; then
@@ -127,6 +287,7 @@ if [ "${USE_NPM}" -eq 1 ]; then
     else
         TARGET_BIN_DIR="$(npm prefix -g)/bin"
     fi
+    stop_existing_service_if_running "${TARGET_BIN_DIR}/doubao"
     echo "[install-arm64] Installing via npm: $(basename "${TGZ_FILE}")"
     npm "${NPM_ARGS[@]}" "${TGZ_FILE}"
     DOUBAO_BIN="${TARGET_BIN_DIR}/doubao"
@@ -135,6 +296,7 @@ if [ "${USE_NPM}" -eq 1 ]; then
     if [ "${ADD_TO_PATH}" -eq 1 ]; then
         add_bin_to_profile "${TARGET_BIN_DIR}"
     fi
+    finalize_service_setup "${DOUBAO_BIN}"
     echo "[install-arm64] Installed successfully. Ensure ${TARGET_BIN_DIR} is in your PATH:"
     echo "  export PATH=\"${TARGET_BIN_DIR}:\$PATH\""
     exit 0
@@ -163,6 +325,8 @@ if [ -z "${TOP_DIR}" ]; then
 fi
 echo "[install-arm64] Installing ${TOP_DIR} to ${INSTALL_ROOT}/${TOP_DIR} ..."
 
+stop_existing_service_if_running "${BIN_DIR}/doubao"
+
 DEST_VER_DIR="${INSTALL_ROOT}/${TOP_DIR}"
 if [ -d "${DEST_VER_DIR}" ]; then
     rm -rf "${DEST_VER_DIR}.old.$$"
@@ -188,6 +352,8 @@ echo "[install-arm64] Running self-check: ${BIN_DIR}/doubao --version"
 if [ "${ADD_TO_PATH}" -eq 1 ]; then
     add_bin_to_profile "${BIN_DIR}"
 fi
+
+finalize_service_setup "${BIN_DIR}/doubao"
 
 echo ""
 echo "[install-arm64] Installation complete!"

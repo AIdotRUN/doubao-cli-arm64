@@ -17,12 +17,30 @@ This package is a self-contained Linux ARM64 (`aarch64`) port of `@bytedance/dou
 bash ./install-arm64.sh
 # Or add ~/.local/bin to PATH automatically:
 bash ./install-arm64.sh --add-to-path
+# Or also start Remote Dispatch background service & enable boot autostart:
+bash ./install-arm64.sh --add-to-path --service-start --enable-autostart
 ```
 
 ### Option 2: Offline npm Global Install
 
 ```bash
 npm install -g --offline ./doubao-cli-<version>-linux-arm64.tgz
+```
+
+## 3. 豆包「工作电脑」常驻在线与开机自启（Remote Dispatch）
+
+`postinstall` 仅负责安装二进制，不会自动拉起后台守护进程；维持「在 `<主机名>` 运行」在线蓝点的是 `doubao --service-start`（执行 `doubao logout` 换绑账号后需重新执行 `doubao --service-start`）。
+
+```bash
+doubao --service-start    # 启动后台常驻服务
+doubao --service-status   # 查看后台服务运行状态
+doubao --service-stop     # 停止后台常驻服务
+```
+
+一键安装并开启常驻与开机自启（自动适配 systemd 用户态服务或 root SysVinit `/etc/init.d/doubao-cli`，升级重装时若原服务在运行会自动停旧启新）：
+
+```bash
+bash ./dist/install-arm64.sh --add-to-path --service-start --enable-autostart
 ```
 
 ## Upgrading

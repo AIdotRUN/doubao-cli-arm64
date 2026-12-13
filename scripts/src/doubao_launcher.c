@@ -433,9 +433,27 @@ int main(int argc, char **argv) {
     setenv("DOUBAO_ARM64_RUNTIME_ROOT", runtime_dir, 1);
     setenv("QEMU_LD_PREFIX", sysroot_path, 1);
 
-    /* Protect local_control_linux.cc Unix Domain Socket against long TMPDIR */
+    /* Protect local_control_linux.cc Unix Domain Socket & long-lived daemons against
+       long, dangling, or ephemeral TMPDIR values */
+    bool is_service_daemon = false;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--") == 0) {
+            break;
+        }
+        if (strcmp(argv[i], "--service-start") == 0 ||
+            strcmp(argv[i], "--service-restart") == 0 ||
+            strcmp(argv[i], "--type=service") == 0 ||
+            strcmp(argv[i], "--type=service-daemon") == 0 ||
+            starts_with(argv[i], "--type=service")) {
+            is_service_daemon = true;
+            break;
+        }
+    }
     const char *tmpdir = getenv("TMPDIR");
-    if (!tmpdir || tmpdir[0] == '\0' || strlen(tmpdir) > 64) {
+    if (is_service_daemon ||
+        !tmpdir || tmpdir[0] == '\0' || strlen(tmpdir) > 64 ||
+        access(tmpdir, W_OK | X_OK) != 0 ||
+        strstr(tmpdir, "/acp-temp/") != NULL) {
         if (access("/tmp", W_OK | X_OK) == 0) {
             setenv("TMPDIR", "/tmp", 1);
         }

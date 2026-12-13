@@ -41,6 +41,93 @@ PY_SHA256 = "30f1cc489be654477d895b441e196bb080738bf0456da82080ad4ab66a22d80f"
 CAPSULE_MAGIC = b"DBARM64C"
 XOR_TABLE = bytes(i ^ 0xA5 for i in range(256))
 
+JS_TIMEOUT_PATCHES = [
+    (
+        "resources/js_app/entry-cli-chat/main.js",
+        [
+            ("t.getDeviceInfo(),2e3)", "t.getDeviceInfo(),15e3)"),
+            ("waitReady:()=>n(v,r.signal,32e3)", "waitReady:()=>n(v,r.signal,96e3)"),
+        ],
+    ),
+    (
+        "resources/js_app/entry-cli-router/main.js",
+        [
+            ("t.getDeviceInfo(),2e3)", "t.getDeviceInfo(),15e3)"),
+        ],
+    ),
+    (
+        "resources/js_app/entry-moa/main.js",
+        [
+            ("function a(e,t,r=3e4)", "function a(e,t,r=9e4)"),
+            ('setTimeout(()=>void p("expired"),1e4)', 'setTimeout(()=>void p("expired"),3e4)'),
+        ],
+    ),
+]
+
+
+def patch_js_app_timeouts(guest_dir: str) -> list[dict]:
+    """
+    Relax hardcoded x64-native cold-start JS timeouts under QEMU user-mode translation.
+    Asserts exact 1x matches for version 2.40.2; warns and skips unmatched patterns on
+    other upstream versions so parameterized build-arm64.sh [version] remains resilient.
+    """
+    guest_manifest_path = os.path.join(guest_dir, "manifest.json")
+    guest_version = ""
+    if os.path.isfile(guest_manifest_path):
+        with open(guest_manifest_path, "r", encoding="utf-8") as f:
+            guest_version = str(json.load(f).get("version", ""))
+    strict = (guest_version == "2.40.2")
+
+    results = []
+    for rel_path, replacements in JS_TIMEOUT_PATCHES:
+        full_path = os.path.join(guest_dir, rel_path)
+        if not os.path.isfile(full_path):
+            msg = f"JS app file not found for timeout patch: {rel_path}"
+            if strict:
+                raise RuntimeError(msg)
+            print(f"[js-patch] WARNING: {msg} (version {guest_version or 'unknown'}); skipping")
+            results.append({"path": rel_path, "status": "missing_file", "applied": []})
+            continue
+
+        old_sha256 = sha256_file(full_path)
+        with open(full_path, "r", encoding="utf-8") as f:
+            content = f.read()
+
+        applied = []
+        skipped = []
+        for old_s, new_s in replacements:
+            count = content.count(old_s)
+            if count == 1:
+                content = content.replace(old_s, new_s, 1)
+                applied.append({"from": old_s, "to": new_s})
+            else:
+                msg = (
+                    f"{rel_path} (version {guest_version or 'unknown'}): "
+                    f"expected 1 occurrence of {old_s!r}, found {count}"
+                )
+                if strict:
+                    raise RuntimeError(msg)
+                print(f"[js-patch] WARNING: {msg}; skipping")
+                skipped.append({"from": old_s, "to": new_s, "count": count})
+
+        if applied:
+            with open(full_path, "w", encoding="utf-8", newline="") as f:
+                f.write(content)
+            print(f"[js-patch] Patched {rel_path} ({len(applied)} replacement(s))")
+
+        new_sha256 = sha256_file(full_path)
+        entry = {
+            "path": rel_path,
+            "old_sha256": old_sha256,
+            "new_sha256": new_sha256,
+            "applied": applied,
+        }
+        if skipped:
+            entry["skipped"] = skipped
+        results.append(entry)
+
+    return results
+
 
 def sha256_file(path: str) -> str:
     h = hashlib.sha256()
@@ -504,6 +591,9 @@ def main() -> None:
         json.dump(manifest, f, indent=2)
         f.write("\n")
 
+    # 3. Relax cold-start JS timeouts for QEMU user-mode translation
+    js_patches_report = patch_js_app_timeouts(args.guest_dir)
+
     report = {
         "base": {
             "old_md5": old_base_md5,
@@ -517,6 +607,7 @@ def main() -> None:
             },
         },
         "dlcs": dlc_report,
+        "js_timeout_patches": js_patches_report,
     }
     with open(args.report_json, "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2)
