@@ -48,8 +48,16 @@ JS_TIMEOUT_PATCHES = [
             ("t.getDeviceInfo(),2e3)", "t.getDeviceInfo(),15e3)"),
             ("waitReady:()=>n(v,r.signal,32e3)", "waitReady:()=>n(v,r.signal,96e3)"),
             (
+                "d=!1,u=!1,h=!1,_=!1,f=Date.now(),p=()=>void 0",
+                "d=!1,u=!1,h=!1,_=!1,f=performance.now(),p=()=>void 0",
+            ),
+            (
+                'if((f=Date.now(),_=!0,!h)&&"busy"!==a.reason)',
+                'if((f=performance.now(),_=!0,!h)&&"busy"!==a.reason)',
+            ),
+            (
                 'if(u&&Date.now()-f>=1e4)return void w(Error("dispatch_owner_timeout"))',
-                'if(u&&Date.now()-f>=12e4)return void w(Error("dispatch_owner_timeout"))',
+                'if(u&&performance.now()-f>=12e4)return void w(Error("dispatch_owner_timeout"))',
             ),
             (
                 "ownerId:c,sequence:l++})),new AbortController().signal,1e3)",
@@ -58,6 +66,10 @@ JS_TIMEOUT_PATCHES = [
             (
                 'url:"/alice/dispatch/setting/user",method:e,params:this.options.commonParams(),data:t,signal:s.signal}),this.options.signal,5e3)',
                 'url:"/alice/dispatch/setting/user",method:e,params:this.options.commonParams(),data:t,signal:s.signal}),this.options.signal,3e4)',
+            ),
+            (
+                'u=await m({signal:R.signal,onProgress:({stage:e})=>{let t="local_runtime"===e?"Starting background services...":"chat_rpc"===e?"Waiting for Dispatch chat...":"Connecting Dispatch...";t!==h&&(h=t,r.emit(`${t}\n`,"stderr").catch(()=>void 0))},onFailure:()=>{r.emit("background_unavailable: Dispatch 与后台的连接已断开，请检查 CLI 日志。\\n","stderr").catch(()=>void 0),D(1).catch(()=>void 0)}})',
+                'let _rc=null,_go=()=>{if(_rc||g||R.signal.aborted)return;let a={};_rc=a;(async()=>{try{for(let e=1;!g&&!R.signal.aborted;e++){J("reconnecting",{attempt:e});await Promise.allSettled([u?.dispose(),M.setEnabled(!1)]);u=void 0;if(g||R.signal.aborted)return;await new Promise(t=>{let r=setTimeout(t,Math.min(3e4,3e3*e));R.signal.addEventListener("abort",()=>{clearTimeout(r),t()},{once:!0})});if(g||R.signal.aborted)return;try{d=void 0;await M.setEnabled(!0);if(g||R.signal.aborted)return;if(!M.getState().ready)throw d??Error("dispatch_chat_start_failed");u=await m({signal:R.signal,onProgress:()=>{},onFailure:()=>{_go()}});await u.waitReady();if(g||R.signal.aborted)return;if(_rc===a)_rc=null;J("reconnected",{attempt:e});return}catch(t){if(g||R.signal.aborted)return;let r=(0,o.D9)(t)??i(t);if(["login_required","permission_denied","remote_control_disabled"].includes(r)){J("reconnect_fatal",{attempt:e,reason:r});D(1).catch(()=>void 0);return}J("reconnect_failed",{attempt:e,reason:r})}}}finally{if(_rc===a)_rc=null}})().catch(()=>void 0)};u=await m({signal:R.signal,onProgress:({stage:e})=>{let t="local_runtime"===e?"Starting background services...":"chat_rpc"===e?"Waiting for Dispatch chat...":"Connecting Dispatch...";t!==h&&(h=t,r.emit(`${t}\n`,"stderr").catch(()=>void 0))},onFailure:()=>{_go()}})',
             ),
         ],
     ),
@@ -75,6 +87,14 @@ JS_TIMEOUT_PATCHES = [
             (
                 "i.broadcast(l,t,r)),new AbortController().signal,1e3)",
                 "i.broadcast(l,t,r)),new AbortController().signal,15e3)",
+            ),
+            (
+                "let i=Date.now()+3e4;for(;!e.aborted&&Date.now()<i;)",
+                "let i=performance.now()+9e4;for(;!e.aborted&&performance.now()<i;)",
+            ),
+            (
+                'l=(i=Date.now()+3e4,s=(e,t)=>new n(`${"chat_rpc"===e?"chat_ready":e}_${t?"timeout":"failed"}`),{report:r,async run(e,l){if(t.aborted)throw Error("dispatch_start_cancelled");r({stage:e});let c=i-Date.now();',
+                'l=(i=performance.now()+9e4,s=(e,t)=>new n(`${"chat_rpc"===e?"chat_ready":e}_${t?"timeout":"failed"}`),{report:r,async run(e,l){if(t.aborted)throw Error("dispatch_start_cancelled");r({stage:e});let c=i-performance.now();',
             ),
         ],
     ),

@@ -152,17 +152,31 @@ stop_existing_service_if_running() {
         echo "[install-arm64] Detected running background service via ${existing_bin}; stopping before upgrade..."
         TMPDIR=/tmp "${existing_bin}" --service-stop || true
         TMPDIR=/tmp "${existing_bin}" exit --yes >/dev/null 2>&1 || true
+        sleep 2
     fi
 }
 
 start_background_service() {
     local bin="$1"
+    local attempt=1
+    local max_attempts=3
     echo "[install-arm64] Starting background service: TMPDIR=/tmp ${bin} --service-start"
-    if TMPDIR=/tmp "${bin}" --service-start; then
-        echo "[install-arm64] Background service started."
-    else
-        echo "[install-arm64] WARNING: '${bin} --service-start' exited non-zero (if not logged in yet, run 'doubao login' first, then 'doubao --service-start')." >&2
-    fi
+    while [ "${attempt}" -le "${max_attempts}" ]; do
+        if [ "${attempt}" -gt 1 ]; then
+            echo "[install-arm64] Retrying --service-start (attempt ${attempt}/${max_attempts})..."
+            sleep 2
+        fi
+        if TMPDIR=/tmp "${bin}" --service-start; then
+            echo "[install-arm64] Background service started."
+            return 0
+        fi
+        if is_service_running "${bin}"; then
+            echo "[install-arm64] Background service is running."
+            return 0
+        fi
+        attempt=$((attempt + 1))
+    done
+    echo "[install-arm64] WARNING: '${bin} --service-start' exited non-zero after ${max_attempts} attempts (if not logged in yet, run 'doubao login' first, then 'doubao --service-start')." >&2
 }
 
 configure_autostart() {
@@ -219,9 +233,26 @@ fi
 
 DAEMON="${bin}"
 
+start_with_retry() {
+  attempt=1
+  while [ "\$attempt" -le 3 ]; do
+    if [ "\$attempt" -gt 1 ]; then
+      sleep 2
+    fi
+    if "\$DAEMON" --service-start; then
+      return 0
+    fi
+    if "\$DAEMON" --service-status 2>&1 | grep -Fq '已开启'; then
+      return 0
+    fi
+    attempt=\$((attempt + 1))
+  done
+  return 1
+}
+
 case "\$1" in
   start)
-    exec "\$DAEMON" --service-start
+    start_with_retry
     ;;
   stop)
     rc=0
@@ -232,8 +263,8 @@ case "\$1" in
   restart)
     "\$DAEMON" --service-stop || true
     "\$DAEMON" exit --yes >/dev/null 2>&1 || true
-    sleep 1
-    exec "\$DAEMON" --service-start
+    sleep 2
+    start_with_retry
     ;;
   status)
     exec "\$DAEMON" --service-status

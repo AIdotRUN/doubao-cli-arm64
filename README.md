@@ -91,6 +91,7 @@ bash ./dist/install-arm64.sh --add-to-path --service-start --enable-autostart
 - `--service-start`：安装完成后自动以干净的 `TMPDIR=/tmp` 启动 `doubao --service-start`。
 - `--enable-autostart`：自动配置开机自启（支持 systemd 用户态 `~/.config/systemd/user/doubao-cli.service`，或在无 systemd 的 root 服务器/容器环境中安装 SysVinit `/etc/init.d/doubao-cli`）；若本机已登录则立即拉起服务。
 - 升级重装自动保活：覆盖升级已有安装时，若检测到原后台服务处于运行状态，安装脚本会自动先优雅停止再在新版本安装后自动重启。
+- 休眠免疫与断线自愈：Dispatch 心跳与启动超时全面改用单调时钟（`performance.now()`）避免 Linux/Android ARM64 设备 Suspend-to-RAM 唤醒后墙钟跳变误判超时，并内置进程内自动退避重连机制以防后台连接瞬断后永久掉线。
 
 ---
 
